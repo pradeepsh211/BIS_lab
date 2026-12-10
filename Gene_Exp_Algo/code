@@ -1,0 +1,186 @@
+import numpy as np
+import matplotlib.pyplot as plt
+
+# --- 1. Problem Formulation: Traffic Signal Control Scenario ---
+# Simulated evaluation scenarios: 30 different intersection traffic states.
+# Each scenario has: [Queue length (q), Congestion index (c), Wait time (w)]
+np.random.seed(42)
+num_scenarios = 30
+scenarios_Q = np.random.uniform(5, 50, size=num_scenarios)      # Queue sizes (vehicles)
+scenarios_C = np.random.uniform(0.1, 1.0, size=num_scenarios)   # Congestion (0.1 to 1.0)
+scenarios_W = np.random.uniform(10, 120, size=num_scenarios)    # Wait times (seconds)
+
+# Target optimal green times calculated by a complex micro-simulation benchmark (ground truth)
+y_optimal = 10.0 + 1.2 * scenarios_Q + 15.0 * scenarios_C + 0.15 * scenarios_W + np.random.normal(0, 1.0, size=num_scenarios)
+y_optimal = np.clip(y_optimal, 15, 90)  # Signal bounds (15s to 90s)
+
+# --- 2. Gene Expression Programming (GEP) Framework ---
+# Functions and terminals representation
+FUNCTIONS = ['+', '-', '*', '/']
+TERMINALS = ['q', 'c', 'w', 'K']  # K is a constant multiplier parameter
+HEAD_LEN = 7
+TAIL_LEN = HEAD_LEN * (2 - 1) + 1  # For binary operators, tail_len = head_len * (max_arity - 1) + 1
+CHROM_LEN = HEAD_LEN + TAIL_LEN
+
+# Map elements to evaluation lambda expressions
+def parse_expression_tree(chromosome, q, c, w, k_val):
+    """
+    Parses a linear GEP chromosome into an expression tree and evaluates it.
+    """
+    # Build list of node values
+    nodes = list(chromosome)
+    
+    # Queue-based evaluation of the expression tree
+    queue = [nodes[0]]
+    cursor = 1
+    
+    # Resolve terminals and functions
+    def get_val(symbol):
+        if symbol == 'q': return q
+        if symbol == 'c': return c
+        if symbol == 'w': return w
+        if symbol == 'K': return k_val
+        return float(symbol) if isinstance(symbol, (int, float)) else 1.0
+
+    # Recursive helper to build tree levels
+    def evaluate_node(index):
+        nonlocal cursor
+        if index >= len(nodes):
+            return 1.0
+        sym = nodes[index]
+        if sym not in FUNCTIONS:
+            return get_val(sym)
+        
+        # If it is a function, evaluate left and right children recursively
+        left_idx = cursor
+        cursor += 1
+        right_idx = cursor
+        cursor += 1
+        
+        left_val = evaluate_node(left_idx)
+        right_val = evaluate_node(right_idx)
+        
+        if sym == '+': return left_val + right_val
+        if sym == '-': return left_val - right_val
+        if sym == '*': return left_val * right_val
+        if sym == '/': return left_val / (right_val + 1e-5) if abs(right_val) > 1e-5 else 1.0
+        return 1.0
+
+    try:
+        return evaluate_node(0)
+    except:
+        return 15.0  # Fallback green time
+
+# --- 3. Genetic Operators for GEP ---
+def create_random_chromosome():
+    # Head can have functions and terminals
+    head = [np.random.choice(FUNCTIONS + TERMINALS) for _ in range(HEAD_LEN)]
+    # Tail can only have terminals
+    tail = [np.random.choice(TERMINALS) for _ in range(TAIL_LEN)]
+    return head + tail
+
+def mutate(chrom, mutation_rate=0.08):
+    new_chrom = list(chrom)
+    for i in range(len(new_chrom)):
+        if np.random.rand() < mutation_rate:
+            if i < HEAD_LEN:
+                new_chrom[i] = np.random.choice(FUNCTIONS + TERMINALS)
+            else:
+                new_chrom[i] = np.random.choice(TERMINALS)
+    return new_chrom
+
+def recombine(parent1, parent2):
+    # One-point recombination
+    cut = np.random.randint(1, CHROM_LEN - 1)
+    child1 = parent1[:cut] + parent2[cut:]
+    child2 = parent2[:cut] + parent1[cut:]
+    return child1, child2
+
+# --- 4. Optimization Execution ---
+POP_SIZE = 40
+GENERATIONS = 100
+K_CONSTANT = 8.5  # Fixed scalar multiplier parameter used in terminal 'K'
+
+# Initialize population
+population = [create_random_chromosome() for _ in range(POP_SIZE)]
+best_fitness_history = []
+best_formula = None
+best_score = float('inf')
+
+for gen in range(GENERATIONS):
+    scores = []
+    for chrom in population:
+        # Evaluate current chromosome over all 30 traffic scenarios
+        predictions = []
+        for i in range(num_scenarios):
+            pred = parse_expression_tree(chrom, scenarios_Q[i], scenarios_C[i], scenarios_W[i], K_CONSTANT)
+            pred = np.clip(pred, 15, 90)  # Bound green time output to realistic limits
+            predictions.append(pred)
+        
+        # Fitness is defined as the Mean Absolute Error (MAE) relative to optimal timings
+        mae = np.mean(np.abs(np.array(predictions) - y_optimal))
+        scores.append(mae)
+        
+        if mae < best_score:
+            best_score = mae
+            best_formula = list(chrom)
+            
+    best_fitness_history.append(best_score)
+    
+    # Selection (Tournament Selection)
+    selected_indices = []
+    for _ in range(POP_SIZE):
+        candidates = np.random.choice(POP_SIZE, size=3, replace=False)
+        best_cand = candidates[np.argmin([scores[c] for c in candidates])]
+        selected_indices.append(best_cand)
+        
+    # Generate next generation
+    new_pop = []
+    for idx in range(0, POP_SIZE, 2):
+        p1 = population[selected_indices[idx]]
+        p2 = population[selected_indices[idx+1]]
+        
+        # Recombine & Mutate
+        c1, c2 = recombine(p1, p2)
+        new_pop.append(mutate(c1))
+        new_pop.append(mutate(c2))
+        
+    population = new_pop
+
+# Final Evaluation of the Best Evolved Expression Tree
+final_predictions = []
+for i in range(num_scenarios):
+    pred = parse_expression_tree(best_formula, scenarios_Q[i], scenarios_C[i], scenarios_W[i], K_CONSTANT)
+    final_predictions.append(np.clip(pred, 15, 90))
+final_predictions = np.array(final_predictions)
+
+# --- 5. Visualizing Evolved Controller Performance ---
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 6))
+
+# Plot GEP convergence history
+ax1.plot(best_fitness_history, color='darkorange', linewidth=2.5)
+ax1.set_title("GEP Optimization Convergence Curve")
+ax1.set_xlabel("Generations / Epochs")
+ax1.set_ylabel("Mean Absolute Deviation (Seconds)")
+ax1.grid(True, linestyle=':')
+
+# Plot GEP Evolved Formula vs Baseline Fixed-time controller vs Optimal times
+scenarios = np.arange(1, num_scenarios + 1)
+fixed_time_baseline = np.full(num_scenarios, 45.0)  # Standard fixed 45s baseline controller
+
+ax2.scatter(scenarios, y_optimal, color='green', label='Optimal Timing Need', s=80, marker='o')
+ax2.plot(scenarios, final_predictions, 'r*--', label='GEP Evolved Control Formula', alpha=0.85)
+ax2.plot(scenarios, fixed_time_baseline, 'k:', label='Standard Fixed-Time Baseline (45s)', alpha=0.6)
+ax2.set_title("Traffic Signal Green Time Control Output Comparison")
+ax2.set_xlabel("Traffic Scenario Instance")
+ax2.set_ylabel("Green Phase Duration (Seconds)")
+ax2.grid(True, linestyle=':')
+ax2.legend()
+
+plt.tight_layout()
+plt.show()
+
+# Output evolved chromosome formula representation
+print("--- GEP Controller Evolution Results ---")
+print(f"Best Genotype String: {' '.join(best_formula)}")
+print(f"Final Best Mean Absolute Error (MAE): {best_score:.4f} seconds")

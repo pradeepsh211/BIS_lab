@@ -1,0 +1,156 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.special import gamma
+
+# --- 1. Synthesize Weather Data ---
+# We simulate 100 days of weather tracking 4 features:
+# [Yesterday's Temp (°C), Humidity (%), Wind Speed (km/h), Pressure (hPa)]
+np.random.seed(42)
+num_samples = 120
+
+X = np.zeros((num_samples, 4))
+X[:, 0] = np.random.uniform(15, 35, size=num_samples)     # Temp
+X[:, 1] = np.random.uniform(40, 90, size=num_samples)     # Humidity
+X[:, 2] = np.random.uniform(5, 25, size=num_samples)      # Wind Speed
+X[:, 3] = np.random.uniform(1005, 1025, size=num_samples)  # Pressure
+
+# True relationship with some noise to generate the Target Temperature
+true_weights = np.array([0.65, -0.12, -0.05, 0.08])
+true_bias = -55.0
+y_target = X.dot(true_weights) + true_bias + np.random.normal(0, 0.5, size=num_samples)
+
+# Split into training and testing sets
+split = 100
+X_train, X_test = X[:split], X[split:]
+y_train, y_test = y_target[:split], y_target[split:]
+
+# --- 2. Objective Function ---
+def mean_squared_error(weights_bias, X_data, y_true):
+    # weights_bias contains [w1, w2, w3, w4, bias]
+    weights = weights_bias[:-1]
+    bias = weights_bias[-1]
+    predictions = X_data.dot(weights) + bias
+    return np.mean((y_true - predictions) ** 2)
+
+# --- 3. Cuckoo Search Optimization ---
+class CuckooSearch:
+    def __init__(self, objective_func, bounds, num_nests=25, max_iter=100, pa=0.25):
+        self.obj_func = objective_func
+        self.bounds = np.array(bounds)
+        self.num_nests = num_nests
+        self.max_iter = max_iter
+        self.pa = pa
+        self.dim = len(bounds)
+        
+        # Initialize nests randomly within bounds
+        self.nests = np.random.uniform(self.bounds[:, 0], self.bounds[:, 1], size=(self.num_nests, self.dim))
+        self.fitness = np.array([self.obj_func(nest) for nest in self.nests])
+        
+        # Track the global best
+        best_idx = np.argmin(self.fitness)
+        self.best_nest = self.nests[best_idx].copy()
+        self.best_fitness = self.fitness[best_idx]
+
+    def levy_flight(self, beta=1.5):
+        # Calculate step size using Levy distribution (Mantegna's algorithm)
+        sigma_num = gamma(1 + beta) * np.sin(np.pi * beta / 2)
+        sigma_den = gamma((1 + beta) / 2) * beta * (2 ** ((beta - 1) / 2))
+        sigma = (sigma_num / sigma_den) ** (1 / beta)
+        
+        u = np.random.normal(0, sigma, size=(self.num_nests, self.dim))
+        v = np.random.normal(0, 1, size=(self.num_nests, self.dim))
+        step = u / (np.abs(v) ** (1 / beta))
+        
+        # Move nests toward the current best using Levy steps
+        step_size = 0.01 * step * (self.nests - self.best_nest)
+        new_nests = self.nests + step_size * np.random.normal(size=(self.num_nests, self.dim))
+        
+        # Boundary handling
+        return np.clip(new_nests, self.bounds[:, 0], self.bounds[:, 1])
+
+    def replace_bad_nests(self):
+        # Discover fraction pa of worst nests and replace them with new random ones
+        mask = np.random.rand(self.num_nests) < self.pa
+        step_size = np.random.rand() * (self.nests[np.random.permutation(self.num_nests)] - 
+                                        self.nests[np.random.permutation(self.num_nests)])
+        new_nests = self.nests + step_size * mask[:, np.newaxis]
+        return np.clip(new_nests, self.bounds[:, 0], self.bounds[:, 1])
+
+    def optimize(self):
+        history = []
+        
+        for iteration in range(self.max_iter):
+            # 1. Levy Flight to generate new solutions
+            new_nests = self.levy_flight()
+            for i in range(self.num_nests):
+                f_new = self.obj_func(new_nests[i])
+                if f_new < self.fitness[i]:
+                    self.nests[i] = new_nests[i]
+                    self.fitness[i] = f_new
+            
+            # Update best
+            best_idx = np.argmin(self.fitness)
+            if self.fitness[best_idx] < self.best_fitness:
+                self.best_fitness = self.fitness[best_idx]
+                self.best_nest = self.nests[best_idx].copy()
+            
+            # 2. Abandon a fraction of worst nests
+            new_nests = self.replace_bad_nests()
+            for i in range(self.num_nests):
+                f_new = self.obj_func(new_nests[i])
+                if f_new < self.fitness[i]:
+                    self.nests[i] = new_nests[i]
+                    self.fitness[i] = f_new
+            
+            # Update best again
+            best_idx = np.argmin(self.fitness)
+            if self.fitness[best_idx] < self.best_fitness:
+                self.best_fitness = self.fitness[best_idx]
+                self.best_nest = self.nests[best_idx].copy()
+                
+            history.append(self.best_fitness)
+            
+        return self.best_nest, self.best_fitness, history
+
+# --- 4. Define Parameter Bounds & Execute Search ---
+# Bounds for [w1, w2, w3, w4, bias]
+bounds = [(-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0), (-2.0, 2.0), (-100.0, 100.0)]
+
+# Instantiate and optimize model weights with Cuckoo Search
+cs = CuckooSearch(objective_func=lambda w: mean_squared_error(w, X_train, y_train), bounds=bounds, num_nests=20, max_iter=150)
+best_params, final_mse, fitness_history = cs.optimize()
+
+# Forecast weather predictions using the optimized weights
+optimized_weights = best_params[:-1]
+optimized_bias = best_params[-1]
+y_pred_test = X_test.dot(optimized_weights) + optimized_bias
+
+print("--- Optimized Weather Prediction Parameters ---")
+print(f"Optimized Weights: {optimized_weights}")
+print(f"Optimized Bias: {optimized_bias:.4f}")
+print(f"Final Training MSE: {final_mse:.4f}")
+print(f"Testing MSE: {mean_squared_error(best_params, X_test, y_test):.4f}")
+
+# --- 5. Visualization of Results ---
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 6))
+
+# Convergence curve
+ax1.plot(fitness_history, color='brown', linewidth=2)
+ax1.set_title("Cuckoo Search Convergence Profile")
+ax1.set_xlabel("Iterations")
+ax1.set_ylabel("Mean Squared Error (MSE)")
+ax1.grid(True, linestyle='--')
+
+# Actual vs Forecasted values on testing samples
+sample_indices = np.arange(1, len(y_test) + 1)
+ax2.plot(sample_indices, y_test, 'o-', color='blue', label='Actual Temperature', linewidth=2)
+ax2.plot(sample_indices, y_pred_test, 's--', color='orange', label='Cuckoo Search Forecast', linewidth=2)
+ax2.set_title("Weather Temperature Forecast Performance (Test Set)")
+ax2.set_xlabel("Testing Days")
+ax2.set_ylabel("Temperature (°C)")
+ax2.set_xticks(sample_indices)
+ax2.grid(True, linestyle='--')
+ax2.legend()
+
+plt.tight_layout()
+plt.show()

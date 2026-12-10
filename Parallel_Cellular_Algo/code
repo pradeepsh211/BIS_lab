@@ -1,0 +1,120 @@
+import numpy as np
+import matplotlib.pyplot as plt
+import matplotlib.colors as mcolors
+
+# --- 1. Simulation Setup (Grid and Terrain) ---
+GRID_SIZE = 60
+STEPS = 120
+FLOW_COEFF = 0.18  # Rate of water transfer per step
+RAIN_RATE = 0.25   # Inflow added to the reservoir source area
+
+# Create topography (elevation map) using mathematical functions to mimic hills & valleys
+x = np.linspace(-3, 3, GRID_SIZE)
+y = np.linspace(-3, 3, GRID_SIZE)
+X_grid, Y_grid = np.meshgrid(x, y)
+
+# Elevation is designed with a river bed valley in the middle and surrounding hills
+elevation = 10.0 * (np.sin(X_grid) * np.cos(Y_grid) + 0.5 * (X_grid**2 + Y_grid**2))
+
+# Initialize Water Depth array (all zeros initially)
+water_depth = np.zeros((GRID_SIZE, GRID_SIZE))
+
+# Define the constant flood source region (e.g., a central river basin in the valley)
+source_mask = (X_grid**2 + Y_grid**2) < 0.4
+
+# --- 2. Parallel Cellular Automaton State Transition Rules ---
+def update_flood_ca_step(elevation, water_depth, flow_coeff, rain_rate, source_mask):
+    """
+    Simulates a parallel cellular transition step across the entire grid concurrently.
+    Each cell distributes water to its 4 cardinal neighbors based on relative height differences.
+    """
+    ny, nx = elevation.shape
+    # Total hydraulic head = physical ground elevation + dynamic water depth
+    total_head = elevation + water_depth
+    
+    # Arrays to store outbound water flows to neighbors (North, South, East, West)
+    flow_out = np.zeros((4, ny, nx))
+    
+    # Vectorized computation of parallel water transitions
+    # Direction indices: 0 = North, 1 = South, 2 = East, 3 = West
+    
+    # North neighbor (row - 1)
+    head_diff_n = total_head - np.roll(total_head, shift=-1, axis=0)
+    flow_out[0] = np.where((head_diff_n > 0) & (water_depth > 0), head_diff_n * flow_coeff, 0)
+    
+    # South neighbor (row + 1)
+    head_diff_s = total_head - np.roll(total_head, shift=1, axis=0)
+    flow_out[1] = np.where((head_diff_s > 0) & (water_depth > 0), head_diff_s * flow_coeff, 0)
+    
+    # East neighbor (col + 1)
+    head_diff_e = total_head - np.roll(total_head, shift=-1, axis=1)
+    flow_out[2] = np.where((head_diff_e > 0) & (water_depth > 0), head_diff_e * flow_coeff, 0)
+    
+    # West neighbor (col - 1)
+    head_diff_w = total_head - np.roll(total_head, shift=1, axis=1)
+    flow_out[3] = np.where((head_diff_w > 0) & (water_depth > 0), head_diff_w * flow_coeff, 0)
+    
+    # Prevent cells from discharging more water than they currently hold
+    total_outflow = np.sum(flow_out, axis=0)
+    outflow_scale = np.where(total_outflow > water_depth, water_depth / (total_outflow + 1e-9), 1.0)
+    flow_out *= outflow_scale
+    
+    # Apply mass conservation to update water grid state in parallel
+    new_water_depth = water_depth - np.sum(flow_out, axis=0)
+    
+    # Water arriving from adjacent cells
+    new_water_depth += np.roll(flow_out[0], shift=1, axis=0)  # coming from North direction flow
+    new_water_depth += np.roll(flow_out[1], shift=-1, axis=0) # coming from South direction flow
+    new_water_depth += np.roll(flow_out[2], shift=1, axis=1)  # coming from East direction flow
+    new_water_depth += np.roll(flow_out[3], shift=-1, axis=1) # coming from West direction flow
+    
+    # Boundary conditions: Reset borders to zero flow to simulate absorption/drainage outward
+    new_water_depth[0, :] = 0; new_water_depth[-1, :] = 0
+    new_water_depth[:, 0] = 0; new_water_depth[:, -1] = 0
+    
+    # Add steady inflow to the active water source area
+    new_water_depth[source_mask] += rain_rate
+    
+    return np.clip(new_water_depth, 0, None)
+
+# --- 3. Execute Parallel Simulation Over Time ---
+history_snapshots = []
+save_steps = [10, 40, 80, 120]
+
+for step in range(1, STEPS + 1):
+    water_depth = update_flood_ca_step(elevation, water_depth, FLOW_COEFF, RAIN_RATE, source_mask)
+    if step in save_steps:
+        history_snapshots.append((step, water_depth.copy()))
+
+# --- 4. Plot and Analyze Results ---
+fig, axes = plt.subplots(2, 2, figsize=(14, 12))
+axes = axes.flatten()
+
+# Define color scale: Transparent where dry, Deep Blue where flooded
+blue_colors = plt.cm.Blues(np.linspace(0.3, 1.0, 128))
+blue_colors[:, 3] = np.linspace(0.4, 0.95, 128)  # Set alpha gradient
+custom_blue_cmap = mcolors.ListedColormap(blue_colors)
+
+for idx, (step_num, water_map) in enumerate(history_snapshots):
+    ax = axes[idx]
+    # Show underlying physical terrain elevation
+    terrain_im = ax.imshow(elevation, cmap='terrain', origin='lower', extent=[-3, 3, -3, 3])
+    
+    # Superimpose dynamic flooded water zones (only where water depth > 0.05 meters)
+    masked_water = np.where(water_map > 0.05, water_map, np.nan)
+    water_im = ax.imshow(masked_water, cmap=custom_blue_cmap, origin='lower', 
+                         extent=[-3, 3, -3, 3], vmin=0, vmax=6)
+    
+    ax.set_title(f"Parallel CA Flood Prediction - Step {step_num}", fontsize=12, weight='bold')
+    ax.set_xlabel("X Kilometers")
+    ax.set_ylabel("Y Kilometers")
+    
+# Add global colorbars
+cbar_ax = fig.add_axes([0.93, 0.55, 0.02, 0.35])
+fig.colorbar(terrain_im, cax=cbar_ax, label='Elevation (meters above sea level)')
+
+cbar_water_ax = fig.add_axes([0.93, 0.12, 0.02, 0.35])
+fig.colorbar(water_im, cax=cbar_water_ax, label='Flood Water Depth (meters)')
+
+plt.subplots_adjust(right=0.90, hspace=0.25, wspace=0.20)
+plt.show()

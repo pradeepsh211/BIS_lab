@@ -1,0 +1,148 @@
+import numpy as np
+import matplotlib.pyplot as plt
+
+# --- 1. Problem Configuration & Input Data ---
+# 24 Hours time slots
+HOURS = 24
+
+# Time-of-Use (ToU) Electricity Prices ($/kWh) per hour
+# High pricing in the evening (slots 16-21), low pricing at night
+TOU_PRICES = np.array([
+    0.10, 0.10, 0.10, 0.10, 0.10, 0.12, 
+    0.15, 0.15, 0.18, 0.18, 0.18, 0.18, 
+    0.15, 0.15, 0.15, 0.15, 0.28, 0.30, 
+    0.30, 0.28, 0.22, 0.15, 0.12, 0.10
+])
+
+# Electrical Loads (Appliance Power Ratings in kW and required operating hours)
+LOADS = {
+    'EV_Charger': {'power': 7.2, 'hours_needed': 4, 'window': (0, 7)},     # Night charging window
+    'Washing_Machine': {'power': 2.0, 'hours_needed': 2, 'window': (8, 16)}, # Daytime window
+    'Water_Heater': {'power': 4.5, 'hours_needed': 3, 'window': (5, 23)}    # Broad operating window
+}
+
+LOAD_NAMES = list(LOADS.keys())
+NUM_LOADS = len(LOAD_NAMES)
+
+# --- 2. Particle Swarm Optimization Formulation ---
+# Position bounds: continuous values between 0 and 1 represent probability of operation per hour
+# Dimension of optimization = NUM_LOADS * HOURS (3 * 24 = 72 parameters)
+DIM = NUM_LOADS * HOURS
+POP_SIZE = 50
+MAX_ITER = 100
+W = 0.5  # Inertia weight
+C1 = 1.5 # Cognitive constant
+C2 = 1.5 # Social constant
+
+def objective_function(position):
+    # Reshape position back to (NUM_LOADS, HOURS) matrix
+    schedule = position.reshape((NUM_LOADS, HOURS))
+    
+    total_cost = 0.0
+    penalty = 0.0
+    
+    for i, name in enumerate(LOAD_NAMES):
+        load_info = LOADS[name]
+        power = load_info['power']
+        needed = load_info['hours_needed']
+        start, end = load_info['window']
+        
+        # Extract schedule actions (binary decisions based on threshold)
+        active_hours = np.zeros(HOURS)
+        active_hours[schedule[i] > 0.5] = 1.0
+        
+        # Penalty for working outside designated window
+        outside_window_ops = sum(active_hours[:start]) + sum(active_hours[end:])
+        penalty += outside_window_ops * 1000.0
+        
+        # Penalty for not fulfilling operating hours requirement
+        hours_scheduled = sum(active_hours[start:end])
+        penalty += abs(hours_scheduled - needed) * 500.0
+        
+        # Calculate cost
+        total_cost += np.sum(active_hours * power * TOU_PRICES)
+        
+    return total_cost + penalty
+
+# --- 3. Run PSO Optimization Loop ---
+np.random.seed(42)
+
+# Initialize particle positions and velocities
+particles_pos = np.random.uniform(0.0, 1.0, (POP_SIZE, DIM))
+particles_vel = np.random.uniform(-0.1, 0.1, (POP_SIZE, DIM))
+
+# Personal bests
+pbest_pos = np.copy(particles_pos)
+pbest_val = np.array([objective_function(p) for p in particles_pos])
+
+# Global best
+gbest_idx = np.argmin(pbest_val)
+gbest_pos = np.copy(pbest_pos[gbest_idx])
+gbest_val = pbest_val[gbest_idx]
+
+history = []
+
+for i in range(MAX_ITER):
+    for p in range(POP_SIZE):
+        # Update velocity
+        r1, r2 = np.random.rand(DIM), np.random.rand(DIM)
+        particles_vel[p] = (W * particles_vel[p] + 
+                             C1 * r1 * (pbest_pos[p] - particles_pos[p]) + 
+                             C2 * r2 * (gbest_pos - particles_pos[p]))
+        
+        # Update position
+        particles_pos[p] = np.clip(particles_pos[p] + particles_vel[p], 0.0, 1.0)
+        
+        # Evaluate current fitness
+        fitness = objective_function(particles_pos[p])
+        
+        # Update personal best
+        if fitness < pbest_val[p]:
+            pbest_val[p] = fitness
+            pbest_pos[p] = np.copy(particles_pos[p])
+            
+            # Update global best
+            if fitness < gbest_val:
+                gbest_val = fitness
+                gbest_pos = np.copy(particles_pos[p])
+                
+    history.append(gbest_val)
+
+# --- 4. Decode and Visualize Optimized Schedule ---
+optimized_schedule = gbest_pos.reshape((NUM_LOADS, HOURS))
+final_schedule_matrix = np.zeros((NUM_LOADS, HOURS))
+for i in range(NUM_LOADS):
+    final_schedule_matrix[i, optimized_schedule[i] > 0.5] = 1.0
+
+print("Optimized Schedule Matrix (1 = Active, 0 = Off):")
+for name, sched in zip(LOAD_NAMES, final_schedule_matrix):
+    print(f"{name:15}: {sched.astype(int)}")
+
+# Plotting results
+fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 8), sharex=False)
+
+# Subplot 1: Pricing vs Schedule
+ax1.step(range(HOURS), TOU_PRICES, label='ToU Price ($/kWh)', color='orange', where='mid', linewidth=2)
+ax1.set_ylabel('Electricity Price ($/kWh)')
+ax1.set_title('Time-of-Use Tariffs & Optimized Appliance Load Schedules')
+ax1.grid(True)
+ax1.legend(loc='upper left')
+
+ax1_twin = ax1.twinx()
+bottom = np.zeros(HOURS)
+for i, name in enumerate(LOAD_NAMES):
+    power_profile = final_schedule_matrix[i] * LOADS[name]['power']
+    ax1_twin.bar(range(HOURS), power_profile, bottom=bottom, alpha=0.6, label=name)
+    bottom += power_profile
+ax1_twin.set_ylabel('Total Power Demand (kW)')
+ax1_twin.legend(loc='upper right')
+
+# Subplot 2: Optimization Convergence
+ax2.plot(history, color='blue', linewidth=2)
+ax2.set_title('PSO Optimization Convergence Curve')
+ax2.set_xlabel('Iteration')
+ax2.set_ylabel('Best Objective Value (Cost + Penalty)')
+ax2.grid(True)
+
+plt.tight_layout()
+plt.show()

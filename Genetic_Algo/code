@@ -1,0 +1,138 @@
+import numpy as np
+import random
+import matplotlib.pyplot as plt
+
+# Define the Grid Map (0 = Free, 1 = Obstacle)
+GRID_SIZE = 10
+START = (0, 0)
+GOAL = (9, 9)
+
+# Use seed 200 for a fresh, alternative layout of obstacles
+random.seed(200)
+np.random.seed(200)
+obstacles = set()
+
+# Clear path neighbors for start and goal
+protected_zones = {START, GOAL, (0, 1), (1, 0), (8, 9), (9, 8)}
+
+while len(obstacles) < 20:
+    obs = (random.randint(0, GRID_SIZE-1), random.randint(0, GRID_SIZE-1))
+    if obs not in protected_zones:
+        obstacles.add(obs)
+
+# Helper function to check if a position is valid
+def is_valid_position(pos):
+    x, y = pos
+    return 0 <= x < GRID_SIZE and 0 <= y < GRID_SIZE and pos not in obstacles
+# GA Parameters
+POP_SIZE = 100
+CHROMOSOME_LENGTH = 30  # Increased length to allow pathfinding on seed 200
+GENERATIONS = 150
+MUTATION_RATE = 0.1
+
+# Directions: 0=Up, 1=Right, 2=Down, 3=Left
+DIRECTIONS = [(-1, 0), (0, 1), (1, 0), (0, -1)]
+
+def decode_path(chromosome):
+    path = [START]
+    current = START
+    for gene in chromosome:
+        move = DIRECTIONS[gene]
+        next_pos = (current[0] + move[0], current[1] + move[1])
+        if is_valid_position(next_pos):
+            current = next_pos
+            path.append(current)
+        else:
+            # If it hits an obstacle or boundary, it stands still
+            path.append(current)
+    return path
+
+def calculate_fitness(chromosome):
+    path = decode_path(chromosome)
+    final_pos = path[-1]
+
+    # Distance from final position to goal
+    dist_to_goal = np.sqrt((final_pos[0] - GOAL[0])**2 + (final_pos[1] - GOAL[1])**2)
+
+    # Number of steps actually moved
+    unique_states = len(set(path))
+
+    # Fitness calculation
+    fitness = 100.0 / (dist_to_goal + 1.0) + (unique_states * 0.5)
+
+    if final_pos == GOAL:
+        fitness += 150.0  # Slightly larger reward to prioritize reaching the goal
+
+    return fitness
+
+def mutate(chromosome):
+    for i in range(len(chromosome)):
+        if random.random() < MUTATION_RATE:
+            chromosome[i] = random.randint(0, 3)
+    return chromosome
+
+def crossover(parent1, parent2):
+    point = random.randint(1, CHROMOSOME_LENGTH - 1)
+    child1 = parent1[:point] + parent2[point:]
+    child2 = parent2[:point] + parent1[point:]
+    return child1, child2
+# Initialize Population under seed 200
+random.seed(200)
+np.random.seed(200)
+population = [[random.randint(0, 3) for _ in range(CHROMOSOME_LENGTH)] for _ in range(POP_SIZE)]
+
+best_fitness_history = []
+
+for generation in range(GENERATIONS):
+    # Evaluate Fitness
+    fitness_scores = [calculate_fitness(ind) for ind in population]
+    best_idx = np.argmax(fitness_scores)
+    best_fitness_history.append(fitness_scores[best_idx])
+
+    # Selection (Roulette Wheel selection setup)
+    total_fitness = sum(fitness_scores)
+    selection_probs = [f / total_fitness for f in fitness_scores]
+
+    new_population = []
+    for _ in range(POP_SIZE // 2):
+        # Select Parents
+        p1 = population[np.random.choice(POP_SIZE, p=selection_probs)]
+        p2 = population[np.random.choice(POP_SIZE, p=selection_probs)]
+
+        # Crossover & Mutation
+        c1, c2 = crossover(p1, p2)
+        new_population.append(mutate(c1))
+        new_population.append(mutate(c2))
+
+    population = new_population
+
+# Final Evaluation
+fitness_scores = [calculate_fitness(ind) for ind in population]
+best_ind = population[np.argmax(fitness_scores)]
+best_path = decode_path(best_ind)
+print(f"Best path found ending at: {best_path[-1]} with steps: {best_path}")
+# Plot learning progress
+plt.figure(figsize=(12, 5))
+plt.subplot(1, 2, 1)
+plt.plot(best_fitness_history)
+plt.title("GA Learning Curve")
+plt.xlabel("Generation")
+plt.ylabel("Best Fitness")
+
+# Create Grid visualization
+grid = np.zeros((GRID_SIZE, GRID_SIZE))
+for obs in obstacles:
+    grid[obs[0], obs[1]] = 1
+
+plt.subplot(1, 2, 2)
+plt.imshow(grid, cmap='binary')
+
+# Extract x and y coordinates from path for plotting
+y_coords, x_coords = zip(*best_path)
+plt.plot(x_coords, y_coords, color='red', marker='o', label='Robot Path')
+plt.scatter(START[1], START[0], color='green', s=150, label='Start')
+plt.scatter(GOAL[1], GOAL[0], color='blue', s=150, label='Goal')
+plt.title("Robot Path Planning Result")
+plt.legend()
+plt.grid(True)
+plt.show()

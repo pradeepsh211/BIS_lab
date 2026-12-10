@@ -1,0 +1,166 @@
+import numpy as np
+import matplotlib.pyplot as plt
+
+# --- 1. Problem Formulation: Smart Irrigation Optimization ---
+# We want to optimize the daily irrigation water allocation (liters) for 5 crop zones over 7 days.
+# Dimension of search space = 5 zones * 7 days = 35 variables.
+num_zones = 5
+num_days = 7
+dim = num_zones * num_days
+
+# Bounds for daily irrigation water per zone (in liters: e.g., 50 to 500 liters/day)
+lower_bound = 50.0
+upper_bound = 500.0
+bounds = np.array([[lower_bound, upper_bound] for _ in range(dim)])
+
+# Simulated crop-specific optimal daily water requirements (liters)
+np.random.seed(42)
+optimal_water = np.random.uniform(150, 350, size=(num_zones, num_days))
+
+def irrigation_objective(water_allocation):
+    """
+    Evaluates the penalty of the irrigation plan.
+    We want to minimize this penalty (ideally reaching 0 when allocation matches optimal crop needs perfectly).
+    """
+    # Reshape allocation back into (zones, days)
+    allocation = water_allocation.reshape(num_zones, num_days)
+    
+    # Deviation from optimal requirement
+    deviation = np.abs(allocation - optimal_water)
+    
+    # Penalties: 
+    # 1. Under-watering penalty (high risk of crop stress/wither)
+    under_water_mask = allocation < optimal_water
+    under_water_penalty = np.sum((optimal_water[under_water_mask] - allocation[under_water_mask]) ** 2) * 1.5
+    
+    # 2. Over-watering penalty (water waste and soil saturation)
+    over_water_mask = allocation > optimal_water
+    over_water_penalty = np.sum((allocation[over_water_mask] - optimal_water[over_water_mask]) ** 1.8) * 0.8
+    
+    # Total penalty score to minimize
+    total_penalty = under_water_penalty + over_water_penalty
+    return total_penalty
+
+# --- 2. Grey Wolf Optimizer (GWO) Implementation ---
+class GreyWolfOptimizer:
+    def __init__(self, obj_func, dim, bounds, num_wolves=20, max_iter=100):
+        self.obj_func = obj_func
+        self.dim = dim
+        self.bounds = bounds
+        self.num_wolves = num_wolves
+        self.max_iter = max_iter
+        
+        # Initialize positions of wolves randomly within bounds
+        self.positions = np.random.uniform(self.bounds[:, 0], self.bounds[:, 1], size=(self.num_wolves, self.dim))
+        
+        # Initialize leadership hierarchy positions and scores
+        self.alpha_pos = np.zeros(self.dim)
+        self.alpha_score = float("inf")
+        
+        self.beta_pos = np.zeros(self.dim)
+        self.beta_score = float("inf")
+        
+        self.delta_pos = np.zeros(self.dim)
+        self.delta_score = float("inf")
+
+    def optimize(self):
+        history = []
+        
+        for l in range(self.max_iter):
+            # Evaluate fitness of each wolf
+            for i in range(self.num_wolves):
+                # Clip position to satisfy bounds
+                self.positions[i] = np.clip(self.positions[i], self.bounds[:, 0], self.bounds[:, 1])
+                fitness = self.obj_func(self.positions[i])
+                
+                # Update Alpha, Beta, and Delta wolves
+                if fitness < self.alpha_score:
+                    self.delta_score = self.beta_score
+                    self.delta_pos = self.beta_pos.copy()
+                    self.beta_score = self.alpha_score
+                    self.beta_pos = self.alpha_pos.copy()
+                    self.alpha_score = fitness
+                    self.alpha_pos = self.positions[i].copy()
+                    
+                elif fitness < self.beta_score:
+                    self.delta_score = self.beta_score
+                    self.delta_pos = self.beta_pos.copy()
+                    self.beta_score = fitness
+                    self.beta_pos = self.positions[i].copy()
+                    
+                elif fitness < self.delta_score:
+                    self.delta_score = fitness
+                    self.delta_pos = self.positions[i].copy()
+            
+            # Parameter 'a' decreases linearly from 2 to 0 over iterations
+            a = 2.0 - l * (2.0 / self.max_iter)
+            
+            # Update the position of all search agents (wolves)
+            for i in range(self.num_wolves):
+                for j in range(self.dim):
+                    # Equation-based adjustment guided by Alpha
+                    r1, r2 = np.random.rand(), np.random.rand()
+                    A1 = 2 * a * r1 - a
+                    C1 = 2 * r2
+                    D_alpha = abs(C1 * self.alpha_pos[j] - self.positions[i, j])
+                    X1 = self.alpha_pos[j] - A1 * D_alpha
+                    
+                    # Equation-based adjustment guided by Beta
+                    r1, r2 = np.random.rand(), np.random.rand()
+                    A2 = 2 * a * r1 - a
+                    C2 = 2 * r2
+                    D_beta = abs(C2 * self.beta_pos[j] - self.positions[i, j])
+                    X2 = self.beta_pos[j] - A2 * D_beta
+                    
+                    # Equation-based adjustment guided by Delta
+                    r1, r2 = np.random.rand(), np.random.rand()
+                    A3 = 2 * a * r1 - a
+                    C3 = 2 * r2
+                    D_delta = abs(C3 * self.delta_pos[j] - self.positions[i, j])
+                    X3 = self.delta_pos[j] - A3 * D_delta
+                    
+                    # Average behavior updates the wolf's position coordinate
+                    self.positions[i, j] = (X1 + X2 + X3) / 3.0
+            
+            history.append(self.alpha_score)
+            
+        return self.alpha_pos, self.alpha_score, history
+
+# --- 3. Run GWO Optimization ---
+gwo = GreyWolfOptimizer(irrigation_objective, dim, bounds, num_wolves=25, max_iter=120)
+best_schedule, best_penalty, convergence_curve = gwo.optimize()
+
+# Format the optimized schedule
+optimized_allocation = best_schedule.reshape(num_zones, num_days)
+
+print("--- GWO Optimization Complete ---")
+print(f"Final Best Objective Penalty Score: {best_penalty:.4f}")
+
+# --- 4. Plotting Convergence & Schedule Comparisons ---
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 6))
+
+# 1. Convergence curve
+ax1.plot(convergence_curve, color='green', linewidth=2.5)
+ax1.set_title("Grey Wolf Optimizer (GWO) Convergence in Agriculture Tasks")
+ax1.set_xlabel("Iterations / Generations")
+ax1.set_ylabel("Irrigation Strategy Penalty (Lower is Better)")
+ax1.grid(True, linestyle=':')
+
+# 2. Optimized vs Target Daily Irrigation Comparison (Example Zone 1 & 2)
+days = [f"Day {i+1}" for i in range(num_days)]
+x_indices = np.arange(num_days)
+width = 0.35
+
+# Let's visualize Zone 1 (e.g., Wheat Field)
+ax2.bar(x_indices - width/2, optimal_water[0], width, label='Optimal Crop Need (Zone 1)', color='skyblue')
+ax2.bar(x_indices + width/2, optimized_allocation[0], width, label='GWO Optimized Plan (Zone 1)', color='navy', alpha=0.8)
+ax2.set_xticks(x_indices)
+ax2.set_xticklabels(days)
+ax2.set_title("Crop Zone 1 Daily Irrigation: Target vs GWO Optimized Plan")
+ax2.set_xlabel("Operational Schedule Day")
+ax2.set_ylabel("Water Irrigation Vol (Liters/Day)")
+ax2.grid(True, linestyle=':')
+ax2.legend()
+
+plt.tight_layout()
+plt.show()

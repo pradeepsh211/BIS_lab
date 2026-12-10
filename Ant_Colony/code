@@ -1,0 +1,120 @@
+import numpy as np
+import matplotlib.pyplot as plt
+
+# --- 1. Industrial Control System (ICS) Inspection Stations ---
+# 10 PLC/scada panel station coordinates in a smart factory grid (in meters)
+np.random.seed(123)
+num_stations = 10
+station_coords = np.random.uniform(10, 90, size=(num_stations, 2))
+station_names = [f"PLC_Panel_{i+1}" for i in range(num_stations)]
+
+# Compute distance matrix between all stations
+dist_matrix = np.zeros((num_stations, num_stations))
+for i in range(num_stations):
+    for j in range(num_stations):
+        if i != j:
+            dist_matrix[i, j] = np.linalg.norm(station_coords[i] - station_coords[j])
+        else:
+            dist_matrix[i, j] = 1e-10  # Avoid division by zero
+
+# --- 2. Ant Colony Optimization (ACO) Parameters ---
+num_ants = 15
+num_iterations = 80
+alpha = 1.0       # Influence of Pheromone
+beta = 2.0        # Influence of Heuristic (1/distance)
+evaporation = 0.5 # Evaporation rate
+Q = 100.0         # Pheromone constant
+
+# Initialize pheromones evenly
+pheromones = np.ones((num_stations, num_stations))
+heuristic_info = 1.0 / dist_matrix
+
+def run_aco():
+    global pheromones
+    best_distance = float('inf')
+    best_path = []
+    history = []
+
+    for iteration in range(num_iterations):
+        all_paths = []
+        all_distances = []
+
+        for ant in range(num_ants):
+            visited = [np.random.randint(num_stations)]
+            while len(visited) < num_stations:
+                current = visited[-1]
+                # Calculate selection probabilities for unvisited neighbors
+                unvisited = [n for n in range(num_stations) if n not in visited]
+                probabilities = []
+                
+                for uv in unvisited:
+                    tau = pheromones[current, uv] ** alpha
+                    eta = heuristic_info[current, uv] ** beta
+                    probabilities.append(tau * eta)
+                
+                total_prob = sum(probabilities)
+                probabilities = [p / total_prob for p in probabilities]
+                
+                # Roulette wheel selection
+                next_node = np.random.choice(unvisited, p=probabilities)
+                visited.append(next_node)
+            
+            # Return back to starting node to complete the TSP tour
+            visited.append(visited[0])
+            
+            # Compute total travel distance
+            dist = sum(dist_matrix[visited[k], visited[k+1]] for k in range(num_stations))
+            all_paths.append(visited)
+            all_distances.append(dist)
+
+            if dist < best_distance:
+                best_distance = dist
+                best_path = visited
+        
+        # Evaporate pheromones
+        pheromones *= (1.0 - evaporation)
+        
+        # Deposit new pheromones from all ants
+        for path, dist in zip(all_paths, all_distances):
+            for k in range(num_stations):
+                u, v = path[k], path[k+1]
+                pheromones[u, v] += Q / dist
+                pheromones[v, u] += Q / dist
+
+        history.append(best_distance)
+    
+    return best_path, best_distance, history
+
+# --- 3. Execute and Plot Results ---
+best_route, best_dist, conv_history = run_aco()
+
+print("Optimized PLC Inspection Route:")
+print(" -> ".join([station_names[i] for i in best_route]))
+print(f"Optimized Total Distance: {best_dist:.2f} meters")
+
+# Visualization
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 6))
+
+# Plot best inspection path
+coords_ordered = station_coords[best_route]
+ax1.scatter(station_coords[:, 0], station_coords[:, 1], color='blue', s=100, zorder=3, label='PLC Panels')
+ax1.plot(coords_ordered[:, 0], coords_ordered[:, 1], color='red', linestyle='-', linewidth=2, zorder=2, label='Inspection Cycle')
+
+for i, name in enumerate(station_names):
+    ax1.text(station_coords[i, 0] + 1.5, station_coords[i, 1] + 1.5, name, fontsize=10, weight='bold')
+
+ax1.set_title("Optimized Robotic Inspection Loop (ACO)")
+ax1.set_xlabel("Factory Floor X-coord (m)")
+ax1.set_ylabel("Factory Floor Y-coord (m)")
+ax1.grid(True)
+ax1.legend()
+
+# Plot convergence profile
+ax2.plot(conv_history, color='green', linewidth=2.5)
+ax2.set_title("ACO Optimization Convergence")
+ax2.set_xlabel("Iteration")
+ax2.set_ylabel("Minimum Distance (m)")
+ax2.grid(True)
+
+plt.tight_layout()
+plt.show()
